@@ -1,0 +1,48 @@
+# Ambiente e segredos
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials.json
+service-account*.json
+*-credentials.json
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Dados: não versionar bases brutas ou processadas
+data/*
+!data/raw/
+!data/interim/
+!data/processed/
+data/raw/*
+data/interim/*
+data/processed/*
+!data/raw/.gitkeep
+!data/interim/.gitkeep
+!data/processed/.gitkeep
+
+# Modelos e artefatos gerados
+*.pkl
+*.joblib
+*.parquet
+*.csv
+*.xlsx
+*.zip
+*.db
+models/
+
+# Sistema operacional
+.DS_Store
+Thumbs.db
