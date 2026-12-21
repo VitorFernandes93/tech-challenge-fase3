@@ -1,63 +1,100 @@
 from pathlib import Path
-import zipfile
 
 import pandas as pd
+import requests
 
 
 RAIZ = Path(__file__).resolve().parents[2]
-ARQUIVO_ZIP = RAIZ / "data/raw/Agregados_por_municipios_alfabetizacao_BR.zip"
 ARQUIVO_SAIDA = RAIZ / "data/interim/indicadores_alfabetizacao_ibge_2022.parquet"
 
-COLUNAS = ["CD_MUN", "NM_MUN", "V00900", "V00901"]
+URL_BASE = "https://apisidra.ibge.gov.br/values/t/9542/n6/all/v/950/p/2022"
+
+CATEGORIAS = {
+    "1023": "populacao_alfabetizada_15_mais",
+    "1024": "populacao_nao_alfabetizada_15_mais",
+}
+
+TOTAIS_NACIONAIS_ESPERADOS = {
+    "populacao_alfabetizada_15_mais": 151_547_694,
+    "populacao_nao_alfabetizada_15_mais": 11_403_801,
+}
+
+QUANTIDADE_MUNICIPIOS_ESPERADA = 5570
+
+
+def consultar_categoria(codigo, coluna):
+    url = f"{URL_BASE}/c59/{codigo}"
+
+    resposta = requests.get(url, timeout=120)
+    resposta.raise_for_status()
+
+    dados = resposta.json()
+
+    if len(dados) <= 1:
+        raise ValueError(f"Resposta vazia da SIDRA para a categoria {codigo}.")
+
+    df = pd.DataFrame(dados[1:])
+
+    colunas_necessarias = {"D1C", "D1N", "V"}
+    if not colunas_necessarias.issubset(df.columns):
+        raise ValueError(
+            f"Resposta da SIDRA não contém as colunas esperadas: {df.columns.tolist()}"
+        )
+
+    df = df[["D1C", "D1N", "V"]].rename(
+        columns={
+            "D1C": "id_municipio",
+            "D1N": "nome_municipio_com_uf",
+            "V": coluna,
+        }
+    )
+
+    df["id_municipio"] = (
+        df["id_municipio"].astype("string").str.zfill(7)
+    )
+    df[coluna] = pd.to_numeric(df[coluna], errors="coerce")
+
+    return df
 
 
 def preparar():
-    if not ARQUIVO_ZIP.exists():
-        raise FileNotFoundError(f"Arquivo não encontrado: {ARQUIVO_ZIP}")
-
-    with zipfile.ZipFile(ARQUIVO_ZIP) as arquivo:
-        csvs = [
-            nome for nome in arquivo.namelist()
-            if nome.lower().endswith(".csv")
-        ]
-        if len(csvs) != 1:
-            raise ValueError(f"Esperado um CSV no ZIP; encontrados: {len(csvs)}")
-
-        with arquivo.open(csvs[0]) as csv:
-            df = pd.read_csv(
-                csv,
-                sep=";",
-                usecols=COLUNAS,
-                dtype={"CD_MUN": "string", "NM_MUN": "string"},
-                encoding="utf-8-sig",
-                encoding_errors="replace",
-            )
-
-    df = df.rename(columns={
-        "CD_MUN": "id_municipio",
-        "NM_MUN": "nome_municipio",
-        "V00900": "populacao_alfabetizada_15_mais",
-        "V00901": "populacao_nao_alfabetizada_15_mais",
-    })
-
-    colunas_numericas = [
-        "populacao_alfabetizada_15_mais",
-        "populacao_nao_alfabetizada_15_mais",
+    categorias = [
+        consultar_categoria(codigo, coluna)
+        for codigo, coluna in CATEGORIAS.items()
     ]
 
-    for coluna in colunas_numericas:
-        df[coluna] = pd.to_numeric(df[coluna], errors="coerce")
-
-    denominador = (
-        df["populacao_alfabetizada_15_mais"]
-        + df["populacao_nao_alfabetizada_15_mais"]
+    categorias[1] = categorias[1].drop(
+        columns="nome_municipio_com_uf"
     )
 
-    df["taxa_alfabetizacao_15_mais"] = (
-        df["populacao_alfabetizada_15_mais"] / denominador * 100
-    ).where(denominador > 0)
+    df = categorias[0].merge(
+        categorias[1],
+        on="id_municipio",
+        how="outer",
+        validate="one_to_one",
+        indicator=True,
+    )
 
-    df["ano_referencia"] = 2022
+    if not df["_merge"].eq("both").all():
+        raise ValueError("As categorias da SIDRA não possuem a mesma cobertura municipal.")
+
+    df = df.drop(columns="_merge")
+
+    df["nome_municipio"] = (
+        df["nome_municipio_com_uf"]
+        .str.rsplit(" - ", n=1)
+        .str[0]
+    )
+
+    df = df.drop(columns="nome_municipio_com_uf")
+
+    colunas_numericas = list(CATEGORIAS.values())
+
+    if len(df) != QUANTIDADE_MUNICIPIOS_ESPERADA:
+        raise ValueError(
+            f"Esperados {QUANTIDADE_MUNICIPIOS_ESPERADA} municípios; "
+            f"encontrados {len(df)}."
+        )
 
     if df["id_municipio"].isna().any():
         raise ValueError("Existem códigos municipais nulos.")
@@ -71,20 +108,44 @@ def preparar():
     if (df[colunas_numericas] < 0).any().any():
         raise ValueError("Existem contagens negativas.")
 
+    for coluna, total_esperado in TOTAIS_NACIONAIS_ESPERADOS.items():
+        total_observado = int(df[coluna].sum())
+
+        if total_observado != total_esperado:
+            raise ValueError(
+                f"Total nacional divergente em {coluna}: "
+                f"esperado {total_esperado:,}, observado {total_observado:,}."
+            )
+
+    denominador = (
+        df["populacao_alfabetizada_15_mais"]
+        + df["populacao_nao_alfabetizada_15_mais"]
+    )
+
     if denominador.le(0).any():
         raise ValueError("Existem municípios com denominador não positivo.")
 
+    df["taxa_alfabetizacao_15_mais"] = (
+        df["populacao_alfabetizada_15_mais"] / denominador * 100
+    )
+
+    df["ano_referencia"] = 2022
+
     if not df["taxa_alfabetizacao_15_mais"].between(0, 100).all():
         raise ValueError("Existem taxas fora do intervalo de 0 a 100.")
+
+    df = df.sort_values("id_municipio").reset_index(drop=True)
 
     ARQUIVO_SAIDA.parent.mkdir(parents=True, exist_ok=True)
     df.to_parquet(ARQUIVO_SAIDA, index=False)
 
     print("Preparação concluída.")
+    print("Fonte: SIDRA/IBGE, Tabela 9542, variável 950, ano 2022.")
     print(f"Arquivo: {ARQUIVO_SAIDA.relative_to(RAIZ)}")
     print(f"Municípios: {len(df):,}")
     print(f"Códigos únicos: {df['id_municipio'].nunique():,}")
-    print(f"Códigos nulos: {df['id_municipio'].isna().sum()}")
+    print(f"Total alfabetizados: {df['populacao_alfabetizada_15_mais'].sum():,}")
+    print(f"Total não alfabetizados: {df['populacao_nao_alfabetizada_15_mais'].sum():,}")
     print(f"Taxa mínima: {df['taxa_alfabetizacao_15_mais'].min():.2f}%")
     print(f"Taxa mediana: {df['taxa_alfabetizacao_15_mais'].median():.2f}%")
     print(f"Taxa máxima: {df['taxa_alfabetizacao_15_mais'].max():.2f}%")

@@ -85,55 +85,106 @@ localizações ou redes sem evidência.
 
 ## 7. Enriquecimento com IBGE
 
-Fonte candidata: agregados municipais do Censo Demográfico 2022.
+### Fonte adotada
 
-Variáveis utilizadas:
+Fonte oficial adotada: IBGE, SIDRA, Tabela 9542, ano 2022,
+nível territorial municipal.
 
-- `CD_MUN`: código municipal.
-- `NM_MUN`: nome municipal.
-- `V00900`: população alfabetizada de 15 anos ou mais.
-- `V00901`: população não alfabetizada de 15 anos ou mais.
+- Variável 950: Pessoas de 15 anos ou mais de idade.
+- Categoria 1023: Pessoas alfabetizadas.
+- Categoria 1024: Pessoas não alfabetizadas.
+- Nível geográfico: município (5.570 municípios).
+
+Consulta realizada pela API pública da SIDRA:
+`https://apisidra.ibge.gov.br/values/t/9542/n6/all/v/950/p/2022`
+
+As categorias de alfabetização são consultadas separadamente
+por meio da classificação 59.
 
 Indicador calculado:
 
-taxa de alfabetização = V00900 / (V00900 + V00901) * 100
+taxa de alfabetização = alfabetizados / (alfabetizados + não alfabetizados) * 100
 
-A taxa representa o contexto municipal da população de 15 anos ou mais,
-não uma característica individual dos alunos avaliados.
+A taxa representa o contexto municipal da população de 15 anos
+ou mais, não uma característica individual dos alunos avaliados.
 
-O arquivo original está em `data/raw` e a tabela intermediária
-preparada está em `data/interim/indicadores_alfabetizacao_ibge_2022.parquet`.
+### Preparação e validação
 
-Validação da tabela:
+O script `src/data/preparar_ibge.py` consulta a API da SIDRA,
+combina as duas categorias pelo código municipal e gera:
+
+`data/interim/indicadores_alfabetizacao_ibge_2022.parquet`
+
+Validações realizadas:
 
 - 5.570 municípios.
-- 5.570 códigos únicos.
-- Nenhum código nulo.
-- Taxas entre 65,14% e 99,19%.
+- 5.570 códigos municipais únicos.
+- Nenhum código municipal nulo ou duplicado.
+- Nenhuma contagem nula, não numérica ou negativa.
+- Denominador positivo em todos os municípios.
+- Taxas entre 63,19% e 99,10%.
+- Soma nacional de alfabetizados: 151.547.694.
+- Soma nacional de não alfabetizados: 11.403.801.
+
+Os totais nacionais foram conferidos com os valores oficiais
+da SIDRA para 2022.
+
+O indicador de 2022 será utilizado como variável contextual
+territorial nas avaliações de 2023 a 2025. Sua defasagem temporal
+deve ser considerada na interpretação dos resultados. A associação
+não representa causalidade nem permite inferir características
+individuais a partir de dados municipais.
 
 ### Cobertura da associação
 
-| Ano | Municípios encontrados | Alunos correspondentes |
-|---|---:|---:|
-| 2023 | 4.871 / 4.871 | 1.502.809 |
-| 2024 | 5.517 / 5.517 | 1.851.852 |
-| 2025 | 5.555 / 5.556 | 1.965.985 / 1.966.095 |
+O cruzamento foi realizado pela chave `id_municipio`, preservando
+todos os registros da base de alunos por meio de uma associação
+à esquerda (`left join`).
 
-O código `5101837`, associado a Boa Esperança do Norte (MT), não
-possui registro municipal próprio no Censo 2022, pois o município foi
-instalado em 2025. Os 110 alunos correspondentes serão preservados,
-com indicador IBGE ausente. Não será utilizada a taxa de municípios
-vizinhos como substituição.
+| Ano | Municípios com indicador | Alunos com indicador | Alunos sem indicador |
+|---|---:|---:|---:|
+| 2023 | 4.871 / 4.871 | 1.502.809 | 0 |
+| 2024 | 5.517 / 5.517 | 1.851.852 | 0 |
+| 2025 | 5.555 / 5.556 | 1.965.985 | 620 |
+| **Total** | — | **5.320.646** | **620** |
 
-### Ressalva sobre a fonte
+A cobertura geral é de aproximadamente 99,988% dos registros.
+Em 2023 e 2024, todos os alunos possuem correspondência municipal.
+Em 2025, a cobertura é de aproximadamente 99,968%.
 
-Foram identificadas divergências entre os agregados municipais do CSV
-e a SIDRA, Tabela 9542. A causa não foi estabelecida nesta etapa.
+Os 620 registros sem indicador em 2025 estão divididos em dois grupos:
 
-Portanto, o CSV está preparado e validado estruturalmente, mas sua
-adoção definitiva como fonte do indicador permanece condicionada à
-documentação e avaliação dessa divergência. Não misturar valores das
-duas fontes.
+- **110 alunos de Boa Esperança do Norte (MT):** código municipal
+  `5101837`. O município foi instalado em 2025 e não possui registro
+  municipal próprio na referência SIDRA de 2022.
+- **510 alunos sem município identificado:** também não possuem UF
+  nem rede informadas na base original.
+
+Todos esses registros serão preservados. O indicador territorial
+permanecerá ausente nesses casos, sem substituição pela taxa de
+municípios vizinhos ou imputação geográfica sem evidência.
+
+### Investigação da divergência entre fontes
+
+O CSV de agregados municipais do Censo 2022 foi comparado com a
+SIDRA 9542 para os 5.570 municípios. Embora os códigos municipais
+tenham correspondência completa, as contagens apresentaram diferenças:
+
+- CSV: 151.103.860 alfabetizados e 11.289.301 não alfabetizados.
+- SIDRA: 151.547.694 alfabetizados e 11.403.801 não alfabetizados.
+- Diferença no total de pessoas: 558.334 a menos no CSV.
+- 3.506 municípios apresentaram diferenças nas contagens de alfabetizados.
+- Correlação entre as taxas municipais: 0,999864.
+- Diferença média entre as taxas: 0,0333 ponto percentual.
+- Diferença máxima absoluta: 2,7597 pontos percentuais.
+
+A causa metodológica das diferenças não foi estabelecida. A alta
+correlação entre as taxas não comprova equivalência dos universos
+estatísticos.
+
+Decisão: adotar exclusivamente a SIDRA 9542 para o indicador
+territorial desta etapa. O CSV permanece como referência da
+investigação, sem misturar contagens entre as fontes.
 
 ## 8. Princípios de preparação
 
@@ -219,8 +270,8 @@ Os arquivos de dados permanecem fora do controle de versão, protegidos
 pelo `.gitignore`. O código de extração e a documentação serão
 versionados para permitir a reprodução do processo.
 
-A fonte IBGE permanece candidata, com a ressalva sobre a divergência
-entre o CSV municipal e a SIDRA registrada na seção 7.
+A SIDRA 9542 foi adotada como fonte do indicador territorial. A
+investigação da divergência com o CSV está registrada na seção 7.
 
 ### Escopo das próximas etapas
 
