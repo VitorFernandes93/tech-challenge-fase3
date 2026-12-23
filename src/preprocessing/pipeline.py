@@ -26,7 +26,6 @@ COLUNAS_BINARIAS = [
 ]
 
 COLUNAS_CATEGORICAS = [
-    "ano",
     "sigla_uf",
     "rede_codigo",
 ]
